@@ -52,6 +52,7 @@ type
     FNodesDirty, FNodeLoading, FScanning, FMapFitted, FFinding, FRegionWarned: Boolean;
     FBlePorts: TArray<string>;
     FAutoConnect: string;
+    FTestDest, FTestText: string;
     FLastPort: string;
     FReconnectUntil, FNextReconnect: TDateTime;
     FDiscoverUntil: TDateTime;
@@ -398,6 +399,13 @@ begin
       else if T = 'channels' then Tabs.ActiveTab := tabChannels
       else if T = 'internet' then Tabs.ActiveTab := tabNet
       else if T = 'log' then Tabs.ActiveTab := tabLog;
+    end;
+  // for testing: -testsend !nodeid "text" sends one direct message once connected
+  for I := 1 to ParamCount - 2 do
+    if SameText(ParamStr(I), '-testsend') then
+    begin
+      FTestDest := ParamStr(I + 1);
+      FTestText := ParamStr(I + 2);
     end;
   // for testing: -testalert pops up a test notification
   if FindCmdLineSwitch('testalert', True) then
@@ -3236,6 +3244,18 @@ begin
     RefreshChannels;
     RebuildMap;
     FNodesDirty := True;
+    if FTestText <> '' then
+    begin
+      if SelectDest(ParseNodeId(FTestDest), 0) then
+      begin
+        edMsg.Text := FTestText;
+        SendClick(nil);
+        AddLog('Test message sent to ' + FTestDest);
+      end
+      else
+        AddLog('Test message: unknown node ' + FTestDest);
+      FTestText := '';
+    end;
     if FClient.LoRa.Valid and (FClient.LoRa.Region = 0) and not FRegionWarned then
     begin
       FRegionWarned := True;
@@ -3322,9 +3342,15 @@ begin
     Msg := 'sent - no other node heard it'
   else if ErrorCode = 4 then
     Msg := 'failed: LoRa radio not running (replug the radio)'
+  else if ErrorCode = 35 then
+    // first contact: they had no copy of our public key; the radios swap keys now
+    Msg := 'failed: they did not have your key yet - send it again in a minute'
+  else if ErrorCode = 34 then
+    Msg := 'failed: encryption error - send it again in a minute'
   else
     Msg := 'failed: ' + RoutingErrorName(ErrorCode);
   P.Item.ItemData.Detail := P.Head + DOT + Msg;
+  AddLog('Message to ' + FClient.NodeName(P.Dest) + ': ' + Msg);
   if (ErrorCode <> 0) or (P.Dest = BROADCAST_ADDR) or (FromNode = P.Dest) then
     FPending.Remove(PacketId);
 end;
