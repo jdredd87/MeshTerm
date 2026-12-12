@@ -297,8 +297,9 @@ begin
   end;
   FOwner.DoLine('BLE: services found');
   if Service = nil then
-    raise Exception.Create('The radio did not offer the Meshtastic service (is it in range and ' +
-      'Bluetooth enabled on it?)');
+    raise Exception.Create('The radio did not offer the Meshtastic service. Is it in range, with ' +
+      'Bluetooth enabled? A radio turns Bluetooth off while an app uses it over USB, and may need ' +
+      'a restart afterwards to turn it back on.');
   // matched by hand: Service.GetCharacteristic did not find them on Android
   for C in Service.Characteristics do
     if SameText(C.UUID.ToString, TO_RADIO.ToString) then

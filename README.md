@@ -140,6 +140,8 @@ Or open `MeshTerm.dproj` in the IDE.
 
 **Demo mode** (the screenshots): run `MeshTerm.exe -demo` (add `-tab nodes|map|channels|internet|log` or `-share`). On Android, put an empty `demo.flag` file next to `MeshTerm.ini`. Demo mode never touches your settings or a radio.
 
+**Test switches** (for testing with two radios, without clicking through the confirmations): `-connect COM5` connects at start-up; `-testsend !nodeid "text"` or `-testsend #channel "text"` sends a message once connected (repeat it to send several); `-testchannel Name` creates a private channel; `-testjoin file` joins the channel link stored in a file; `-testout folder` saves the share link and QR picture there.
+
 ### Source layout
 
 | Unit | What it does |

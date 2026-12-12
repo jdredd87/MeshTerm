@@ -36,6 +36,7 @@ type
     FPendingMqtt: Integer;        // -1 none, 0 = switch to radio-only, 1 = switch to internet
     FRefreshAt: TDateTime;        // re-request config after a settings change
     FTimeState: Integer;          // 0 = clock not set yet, 1 = waiting for passkey, 2 = done
+    FRestarts: Integer;           // times the radio rebooted while we were connected
     FPendingRoot: string;         // MQTT root topic to write once we have the passkey
     FPendingOps: TList<TAdminBuilder>; // admin writes waiting for the passkey
     FPendingDirect: TList<TAdminBuilder>; // same, but sent outside an edit transaction
@@ -89,6 +90,7 @@ type
       const AChannels: TArray<TChannelInfo>; const ALoRa: TLoRaConfig;
       const AMeta: TDeviceMetadata);
     property State: TMeshState read FState;
+    property Restarts: Integer read FRestarts;
     property MyNodeNum: Cardinal read FMyNodeNum;
     property MyInfo: TMyInfo read FMyInfo;
     property Metadata: TDeviceMetadata read FMetadata;
@@ -428,6 +430,7 @@ begin
     frRebooted:
       begin
         Log('Radio rebooted - re-requesting config', []);
+        Inc(FRestarts);
         SetState(msConnecting);
         FConfigId := RandomId;
         FThread.SendPayload(EncodeWantConfig(FConfigId));

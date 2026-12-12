@@ -52,7 +52,9 @@ type
     FNodesDirty, FNodeLoading, FScanning, FMapFitted, FFinding, FRegionWarned: Boolean;
     FBlePorts: TArray<string>;
     FAutoConnect: string;
-    FTestDest, FTestText: string;
+    FTestChannel, FTestJoin, FTestOut: string;
+    FTestSends: TArray<TPair<string, string>>;   // more -testsend messages, sent one by one
+    FSeenRestarts: Integer;
     FLastPort: string;
     FReconnectUntil, FNextReconnect: TDateTime;
     FDiscoverUntil: TDateTime;
@@ -146,6 +148,8 @@ type
     procedure CopyText(const S: string);
     function IsUserLooking: Boolean;
     procedure DoScan(const AfterFound: TProc = nil);
+    function BluetoothIsOn: Boolean;
+    procedure OfferBluetoothOn;
     procedure StartScan(const AfterFound: TProc);
     procedure FriendsChanged(const Msg: string);
     procedure StartDemo;
@@ -210,7 +214,8 @@ type
     procedure CreateChannel(const Name: string);
     procedure ShareChannelClick(Sender: TObject);
     procedure JoinChannelClick(Sender: TObject);
-    procedure JoinChannel(const Url: string);
+    procedure JoinChannel(const Url: string; Confirm: Boolean = True);
+    procedure RunTestSwitches;
     procedure DeleteChannelClick(Sender: TObject);
     procedure ShowShareSheet(const C: TChannelInfo);
     // internet
@@ -257,6 +262,7 @@ implementation
 uses
   {$IFDEF ANDROID}
   System.Permissions, Androidapi.Helpers, Androidapi.JNI.App, FMX.MediaLibrary,
+  Androidapi.JNI.Bluetooth, Androidapi.JNI.GraphicsContentViewText,
   {$ENDIF}
   {$IFDEF MSWINDOWS}FMX.Platform.Win,{$ENDIF}
   FMX.Clipboard, FMX.Surfaces,
@@ -400,13 +406,20 @@ begin
       else if T = 'internet' then Tabs.ActiveTab := tabNet
       else if T = 'log' then Tabs.ActiveTab := tabLog;
     end;
-  // for testing: -testsend !nodeid "text" sends one direct message once connected
-  for I := 1 to ParamCount - 2 do
-    if SameText(ParamStr(I), '-testsend') then
-    begin
-      FTestDest := ParamStr(I + 1);
-      FTestText := ParamStr(I + 2);
-    end;
+  // for testing, once connected (no confirmation sheets):
+  //   -testsend !nodeid|#channel "text"   send one message (#0, #1... or #name)
+  //   -testchannel Name                    create a private channel, then show its share sheet
+  //   -testjoin file                       join the channel link stored in file
+  //   -testout dir                         save the share sheet's link and QR picture there
+  for I := 1 to ParamCount - 1 do
+    if SameText(ParamStr(I), '-testsend') and (I < ParamCount - 1) then
+      FTestSends := FTestSends + [TPair<string, string>.Create(ParamStr(I + 1), ParamStr(I + 2))]
+    else if SameText(ParamStr(I), '-testchannel') then
+      FTestChannel := ParamStr(I + 1)
+    else if SameText(ParamStr(I), '-testjoin') then
+      FTestJoin := ParamStr(I + 1)
+    else if SameText(ParamStr(I), '-testout') then
+      FTestOut := ParamStr(I + 1);
   // for testing: -testalert pops up a test notification
   if FindCmdLineSwitch('testalert', True) then
     TThread.ForceQueue(nil,
@@ -1143,7 +1156,10 @@ begin
       D.Dest := BROADCAST_ADDR;
       D.Channel := C.Index;
       FDests.Add(D);
-      cbDest.Items.Add(Format('# %s (everyone)', [FClient.ChannelName(C.Index)]));
+      if Length(C.Psk) > 1 then
+        cbDest.Items.Add(Format('# %s (private channel)', [FClient.ChannelName(C.Index)]))
+      else
+        cbDest.Items.Add(Format('# %s (everyone)', [FClient.ChannelName(C.Index)]));
     end;
     if FDests.Count = 0 then
     begin
@@ -1281,6 +1297,34 @@ end;
 
 { ---------------- connection bar ---------------- }
 
+function TMainFormX.BluetoothIsOn: Boolean;
+{$IFDEF ANDROID}
+var
+  A: JBluetoothAdapter;
+begin
+  A := TJBluetoothAdapter.JavaClass.getDefaultAdapter;
+  Result := (A <> nil) and A.isEnabled;
+end;
+{$ELSE}
+begin
+  Result := True;      // Windows: the scan error text says enough
+end;
+{$ENDIF}
+
+procedure TMainFormX.OfferBluetoothOn;
+begin
+  {$IFDEF ANDROID}
+  ShowConfirm(Self, 'Bluetooth is off', 'Turn on Bluetooth on this phone to find your radio.', 'Turn on',
+    procedure
+    begin
+      TAndroidHelper.Activity.startActivity(
+        TJIntent.JavaClass.init(TJBluetoothAdapter.JavaClass.ACTION_REQUEST_ENABLE));
+    end);
+  {$ELSE}
+  ShowInfo(Self, 'Bluetooth is off', 'Turn on Bluetooth in Windows Settings to find your radio.');
+  {$ENDIF}
+end;
+
 procedure TMainFormX.DoScan(const AfterFound: TProc);
 begin
   FScanning := True;
@@ -1301,7 +1345,13 @@ begin
       btnScan.Text := 'Find Bluetooth';
       {$ENDIF}
       if Error <> '' then
-        AddLog('Bluetooth: ' + Error)
+      begin
+        AddLog('Bluetooth: ' + Error);
+        if not BluetoothIsOn then
+          OfferBluetoothOn
+        else
+          ShowInfo(Self, 'Bluetooth', 'Could not search for radios: ' + Error);
+      end
       else if Length(Names) = 0 then
       begin
         AddLog('No Meshtastic radio found over Bluetooth. Is Bluetooth on in the radio, and is it ' +
@@ -2613,6 +2663,12 @@ begin
       Bmp.Canvas.EndScene;
     end;
     Img.Bitmap.Assign(Bmp);
+    if FTestOut <> '' then
+    begin
+      TFile.WriteAllText(System.IOUtils.TPath.Combine(FTestOut, 'share.txt'), Url);
+      Bmp.SaveToFile(System.IOUtils.TPath.Combine(FTestOut, 'share.png'));
+      AddLog('Test: saved share link and QR picture');
+    end;
   finally
     Bmp.Free;
   end;
@@ -2666,8 +2722,9 @@ begin
     end, 'Next');
 end;
 
-procedure TMainFormX.JoinChannel(const Url: string);
+procedure TMainFormX.JoinChannel(const Url: string; Confirm: Boolean);
 var
+  AddIt: TProc;
   Names: string;
   Chans, ToAdd: TArray<TSharedChannel>;
   Ch: TSharedChannel;
@@ -2717,7 +2774,7 @@ begin
     ShowInfo(Self, 'Join a channel', 'Not enough free channel slots. Delete a channel first.');
     Exit;
   end;
-  ShowConfirm(Self, 'Add to your radio?', Names + sLineBreak + 'Your other channels are kept.', 'Add',
+  AddIt :=
     procedure
     var
       K: Integer;
@@ -2729,7 +2786,14 @@ begin
         on E: Exception do
           ShowInfo(Self, 'Join a channel', E.Message);
       end;
-    end);
+    end;
+  if Confirm then
+    ShowConfirm(Self, 'Add to your radio?', Names + sLineBreak + 'Your other channels are kept.', 'Add', AddIt)
+  else
+  begin
+    AddLog('Adding: ' + Trim(Names));
+    AddIt;
+  end;
 end;
 
 procedure TMainFormX.DeleteChannelClick(Sender: TObject);
@@ -3232,10 +3296,87 @@ begin
     AddLog('[radio] ' + Line);
 end;
 
+procedure TMainFormX.RunTestSwitches;
+var
+  Ok: Boolean;
+  C: TChannelInfo;
+  Ch: Integer;
+  Url, Dest: string;
+begin
+  if Length(FTestSends) > 0 then
+  begin
+    Dest := FTestSends[0].Key;
+    if Dest.StartsWith('#') then
+    begin
+      // #2 = channel index, #Name = channel name
+      Ch := StrToIntDef(Dest.Substring(1), -1);
+      if Ch < 0 then
+        for C in FClient.Channels do
+          if SameText(FClient.ChannelName(C.Index), Dest.Substring(1)) then
+            Ch := C.Index;
+      Ok := (Ch >= 0) and SelectDest(BROADCAST_ADDR, Ch);
+    end
+    else
+      Ok := SelectDest(ParseNodeId(Dest), 0);
+    if Ok then
+    begin
+      edMsg.Text := FTestSends[0].Value;
+      SendClick(nil);
+      AddLog('Test message sent to ' + Dest);
+    end
+    else
+      AddLog('Test message: unknown destination ' + Dest);
+    Delete(FTestSends, 0, 1);
+    if (Length(FTestSends) > 0) or (FTestChannel <> '') or (FTestJoin <> '') then
+      TThread.ForceQueue(nil,
+        procedure
+        begin
+          if FClient.State = msReady then
+            RunTestSwitches;
+        end, 8000);
+    Exit;     // channel create/join after the messages, so a reboot cannot swallow them
+  end;
+  if FTestChannel <> '' then
+  begin
+    Ch := FClient.FreeChannelIndex;
+    if ValidChannelName(FTestChannel) and (Ch >= 0) then
+    begin
+      FClient.SetChannel(Ch, 2, EncodeChannelSettings(FTestChannel, SecureRandomBytes(32),
+        FClient.InternetMode, FClient.InternetMode));
+      FShareAfterCreate := FTestChannel;
+      AddLog(Format('Test: creating channel #%s in slot %d', [FTestChannel, Ch]));
+    end
+    else
+      AddLog('Test: cannot create channel ' + FTestChannel);
+    FTestChannel := '';
+  end;
+  if FTestJoin <> '' then
+  begin
+    Url := Trim(TFile.ReadAllText(FTestJoin));
+    FTestJoin := '';
+    AddLog('Test: joining from link');
+    JoinChannel(Url, False);
+  end;
+end;
+
 procedure TMainFormX.ClientState(Sender: TObject);
+var
+  P: TPendingMsg;
 begin
   RefreshStatus;
   FBridge.Update;
+  // the radio restarted or went away: it forgets messages it had not finished
+  // sending, and no confirmation will come for them any more
+  if ((FClient.State = msDisconnected) or (FClient.Restarts <> FSeenRestarts)) and (FPending.Count > 0) then
+  begin
+    for P in FPending.Values do
+    begin
+      P.Item.ItemData.Detail := P.Head + DOT + 'not confirmed - the radio restarted; send it again if needed';
+      AddLog('Message to ' + FClient.NodeName(P.Dest) + ': not confirmed (radio restarted)');
+    end;
+    FPending.Clear;
+  end;
+  FSeenRestarts := FClient.Restarts;
   if FClient.State = msReady then
   begin
     FReconnectUntil := 0;
@@ -3244,18 +3385,7 @@ begin
     RefreshChannels;
     RebuildMap;
     FNodesDirty := True;
-    if FTestText <> '' then
-    begin
-      if SelectDest(ParseNodeId(FTestDest), 0) then
-      begin
-        edMsg.Text := FTestText;
-        SendClick(nil);
-        AddLog('Test message sent to ' + FTestDest);
-      end
-      else
-        AddLog('Test message: unknown node ' + FTestDest);
-      FTestText := '';
-    end;
+    RunTestSwitches;
     if FClient.LoRa.Valid and (FClient.LoRa.Region = 0) and not FRegionWarned then
     begin
       FRegionWarned := True;
